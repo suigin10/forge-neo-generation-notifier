@@ -13,16 +13,16 @@ A simple extension that sends a browser notification and plays a sound when imag
 
 Forge Neo / Stable Diffusion WebUI向けの画像生成完了通知拡張です。
 
-画面右下に小さな通知パネルを表示し、画像生成の完了時にブラウザ通知を送ります。通知音のON / OFF切り替えや、生成中の経過時間表示にも対応しています。
+画像生成の完了時にブラウザ通知を送ります。Forge Neoの `Generation Notifier` タブで通知許可、テスト通知、通知音の切り替え、生成中の経過時間を確認できます。別のタブを開いていても完了通知は動作します。
 
-通知は本拡張が独自に行います。生成完了の判定には、Gradioのqueue / progress状態、progress API、Generate / InterruptボタンなどのUI状態を組み合わせて利用します。
+Forge Neoでは、生成リクエストに対応するGradioの結果を確認してから通知します。中断・失敗時に完了通知は出しません。
 
 ## 特徴
 
 - 画像生成完了時にブラウザ通知を表示
 - 通知音のON / OFF切り替え
 - 通知に生成時間を表示
-- 生成中の経過時間を画面右下に表示
+- 生成中の経過時間を `Generation Notifier` タブに表示
 - 通知許可ボタンとテスト通知ボタンを搭載
 - Gradioのqueue / progress状態、progress API、UI状態を組み合わせて完了を検出
 - Checkpoint / LoRAタブ、画像プレビュー、タブ切り替えなどによる誤通知を抑制
@@ -59,8 +59,10 @@ stable-diffusion-webui-forge/
 └─ extensions/
    └─ forge-neo-generation-notifier/
       ├─ install.py
-      └─ javascript/
-         └─ generation_notifier.js
+      ├─ javascript/
+      │  └─ generation_notifier.js
+      └─ scripts/
+         └─ generation_notifier_ui.py
 ```
 
 ### 方法2：Gitで導入
@@ -76,7 +78,7 @@ git clone https://github.com/suigin10/forge-neo-generation-notifier.git
 ## 初期設定
 
 1. ブラウザでForge Neoを開きます。
-2. 画面右下の通知パネルを確認します。
+2. 上部の `Generation Notifier` タブを開きます。
 3. `Enable notifications`をクリックします。
 4. ブラウザの通知許可ダイアログで通知を許可します。
 5. `Test notification`を押し、通知が表示されることを確認します。
@@ -84,7 +86,7 @@ git clone https://github.com/suigin10/forge-neo-generation-notifier.git
 
 ## 動作仕様
 
-本拡張は、Generateボタンの操作後に生成状態を監視し、実際の画像生成が完了したと判断したときに通知します。
+Forge Neoでは、`txt2img` / `img2img` の生成リクエストとGradioの結果を対応づけ、画像出力のある正常完了を通知します。通知の生成時間には、結果に含まれるForge Neoの `Time taken` を使います。時間を取得できない場合、ブラウザで計測した概算値（`~` 付き）、または `Unknown` を表示します。
 
 完了判定には、主に次の情報を利用します。
 
@@ -239,6 +241,13 @@ forge-neo-generation-notifier
 
 ## バージョン履歴
 
+### v1.2.0
+
+- 通知の設定と経過時間を `Generation Notifier` タブに移動
+- Forge Neoの画像生成リクエストと結果を対応づけ、起動処理やギャラリー操作による誤通知を抑制
+- 中断・失敗時の完了通知と、Forge Neo標準のギャラリー通知との重複を抑制
+- 完了通知にForge Neoが計測した生成時間を使用
+
 ### v1.1.5
 
 - Forge Neo起動処理中にGenerateを押した際、起動用queueの完了を画像生成完了と誤認する問題を修正
@@ -285,16 +294,16 @@ MIT License
 
 Forge Neo Generation Notifier is a simple image-generation completion notification extension for Forge Neo / Stable Diffusion WebUI.
 
-It adds a small panel to the bottom-right corner of the page and sends a browser notification when image generation finishes. It also supports an optional notification sound and displays elapsed generation time while a task is running.
+It sends a browser notification when image generation finishes. Open the `Generation Notifier` tab to manage notification permission, send a test notification, toggle sound, or check elapsed generation time. Completion notifications still work while another WebUI tab is open.
 
-Notifications are sent independently by this extension. Completion detection combines Gradio queue / progress state, the progress API, and UI state such as the Generate and Interrupt buttons.
+In Forge Neo, the extension checks the Gradio result associated with the generation request before sending a completion notification. Interrupted and failed runs do not trigger an extension completion notification.
 
 ## Features
 
 - Browser notification when image generation finishes
 - Notification sound with ON / OFF control
 - Generation time shown in the notification
-- Live elapsed-time display in the bottom-right panel
+- Live elapsed-time display in the `Generation Notifier` tab
 - Notification permission and test notification buttons
 - Completion detection using Gradio queue / progress state, the progress API, and UI state
 - Reduced false notifications caused by Checkpoint / LoRA tabs, image previews, and tab switching
@@ -331,8 +340,10 @@ stable-diffusion-webui-forge/
 └─ extensions/
    └─ forge-neo-generation-notifier/
       ├─ install.py
-      └─ javascript/
-         └─ generation_notifier.js
+      ├─ javascript/
+      │  └─ generation_notifier.js
+      └─ scripts/
+         └─ generation_notifier_ui.py
 ```
 
 ### Method 2: Install with Git
@@ -348,7 +359,7 @@ Restart Forge Neo after installation.
 ## Initial Setup
 
 1. Open Forge Neo in your browser.
-2. Find the notification panel in the bottom-right corner.
+2. Open the `Generation Notifier` tab.
 3. Click `Enable notifications`.
 4. Allow notifications in the browser permission dialog.
 5. Click `Test notification` and confirm that a notification appears.
@@ -356,7 +367,7 @@ Restart Forge Neo after installation.
 
 ## How It Works
 
-After the Generate button is pressed, the extension monitors the generation state and sends a notification only when it determines that real image generation has finished.
+In Forge Neo, the extension matches each `txt2img` or `img2img` request to its Gradio result and notifies when a run successfully returns an image. The notification uses Forge Neo's `Time taken` from that result. When that timing is unavailable, the notification shows a browser estimate prefixed with `~`, or `Unknown`.
 
 Completion detection mainly uses the following signals:
 
@@ -510,6 +521,13 @@ forge-neo-generation-notifier
 Then restart Forge Neo.
 
 ## Version History
+
+### v1.2.0
+
+- Moved notification settings and elapsed generation time into the `Generation Notifier` tab
+- Matched Forge Neo generation requests to their results to reduce false notifications from startup and gallery interactions
+- Suppressed completion notifications for interrupted or failed runs and duplicate Forge Neo gallery notifications
+- Used Forge Neo's measured generation time in completion notifications
 
 ### v1.1.5
 

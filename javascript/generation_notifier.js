@@ -1,6 +1,7 @@
 (() => {
   const EXT_NAME = "Generation Notifier";
   const SOUND_STORAGE_KEY = "generation_notifier_sound_enabled";
+  const NOTIFIER_TAB = "#tab_generation_notifier";
 
   const CHECK_INTERVAL_MS = 1000;
   const STARTUP_SYNC_LOOPS = 3;
@@ -50,12 +51,14 @@
   let notificationBridgeInstalled = false;
   let ownNotificationDepth = 0;
   let lastExternalNotificationSignal = 0;
+  let lastTrackedGenerationFinishedAt = 0;
 
   let generationStartTime = null;
   let pendingStartedAt = 0;
   let captureUntil = 0;
   let stopRequestedAt = 0;
   let activeQueueEventIds = new Set();
+  let trackedGenerationQueue = false;
   let ignoredQueueEventIds = new Map();
   let discardCompletionsUntil = 0;
 
@@ -125,27 +128,26 @@
   function updateElapsedLabel(show) {
     if (!elapsedLabel) return;
 
-    if (show && generationStartTime) {
-      elapsedLabel.textContent = `Running: ${formatDuration(Date.now() - generationStartTime)}`;
-      elapsedLabel.style.display = "block";
-      return;
-    }
-
-    elapsedLabel.textContent = "";
-    elapsedLabel.style.display = "none";
+    const text = show && generationStartTime
+      ? `Running: ${formatDuration(Date.now() - generationStartTime)}`
+      : "Idle";
+    if (elapsedLabel.textContent !== text) elapsedLabel.textContent = text;
   }
 
   function updateSoundButtonState() {
     if (!soundButton) return;
 
-    soundButton.textContent = soundEnabled ? "Sound: ON" : "Sound: OFF";
-    soundButton.title = soundEnabled ? "Disable notification sound" : "Enable notification sound";
+    soundButton.setAttribute("aria-label", "Notification sound");
+    soundButton.setAttribute("aria-pressed", String(soundEnabled));
+    const text = soundEnabled ? "Sound: ON" : "Sound: OFF";
+    if (soundButton.textContent !== text) soundButton.textContent = text;
   }
 
   function updateButtonState() {
     if (!button || !statusLabel) return;
 
-    statusLabel.textContent = getPermissionText();
+    const permissionText = getPermissionText();
+    if (statusLabel.textContent !== permissionText) statusLabel.textContent = permissionText;
 
     if (!isNotificationSupported()) {
       button.disabled = true;
@@ -264,98 +266,47 @@
     }
   }
 
-  function applyButtonStyle(target, background) {
-    target.style.padding = "6px 10px";
-    target.style.border = "0";
-    target.style.borderRadius = "8px";
-    target.style.cursor = "pointer";
-    target.style.fontWeight = "bold";
-    target.style.background = background;
-    target.style.color = "white";
+  function bindTabControls() {
+    const app = typeof gradioApp === "function" ? gradioApp() : document;
+    const tab = app.querySelector(NOTIFIER_TAB);
+    const permissionControl = tab?.querySelector("button#generation-notifier-permission-button");
+    const soundControl = tab?.querySelector("button#generation-notifier-sound-button");
+
+    if (button !== permissionControl) {
+      button?.removeEventListener("click", requestOrTestNotification);
+      button = permissionControl;
+      button?.addEventListener("click", requestOrTestNotification);
+    }
+
+    if (soundButton !== soundControl) {
+      soundButton?.removeEventListener("click", toggleSound);
+      soundButton = soundControl;
+      soundButton?.addEventListener("click", toggleSound);
+    }
+
+    statusLabel = tab?.querySelector("#generation-notifier-permission");
+    elapsedLabel = tab?.querySelector("#generation-notifier-elapsed");
   }
 
-  function createFloatingButton() {
-    if (document.getElementById("generation-notifier-panel")) return;
-
-    const panel = document.createElement("div");
-    panel.id = "generation-notifier-panel";
-    panel.style.position = "fixed";
-    panel.style.right = "16px";
-    panel.style.bottom = "16px";
-    panel.style.zIndex = "999999";
-    panel.style.display = "flex";
-    panel.style.flexDirection = "column";
-    panel.style.gap = "6px";
-    panel.style.padding = "10px";
-    panel.style.borderRadius = "10px";
-    panel.style.background = "rgba(20, 20, 20, 0.85)";
-    panel.style.color = "white";
-    panel.style.fontSize = "12px";
-    panel.style.boxShadow = "0 4px 14px rgba(0,0,0,0.35)";
-    panel.style.backdropFilter = "blur(4px)";
-
-    const title = document.createElement("div");
-    title.textContent = "Generation Notifier";
-    title.style.fontWeight = "bold";
-    title.style.textAlign = "center";
-
-    statusLabel = document.createElement("div");
-    statusLabel.style.textAlign = "center";
-    statusLabel.style.opacity = "0.9";
-
-    elapsedLabel = document.createElement("div");
-    elapsedLabel.style.textAlign = "center";
-    elapsedLabel.style.opacity = "0.85";
-    elapsedLabel.style.display = "none";
-
-    button = document.createElement("button");
-    button.type = "button";
-    applyButtonStyle(button, "#3b82f6");
-    button.addEventListener("click", requestOrTestNotification);
-
-    soundButton = document.createElement("button");
-    soundButton.type = "button";
-    applyButtonStyle(soundButton, "#475569");
-    soundButton.addEventListener("click", toggleSound);
-
-    const close = document.createElement("button");
-    close.type = "button";
-    close.textContent = "×";
-    close.title = "Close";
-    close.style.position = "absolute";
-    close.style.right = "4px";
-    close.style.top = "2px";
-    close.style.border = "0";
-    close.style.background = "transparent";
-    close.style.color = "white";
-    close.style.cursor = "pointer";
-    close.style.fontSize = "14px";
-    close.addEventListener("click", () => panel.remove());
-
-    panel.appendChild(close);
-    panel.appendChild(title);
-    panel.appendChild(statusLabel);
-    panel.appendChild(elapsedLabel);
-    panel.appendChild(button);
-    panel.appendChild(soundButton);
-
-    document.body.appendChild(panel);
+  function refreshTab() {
+    bindTabControls();
     updateButtonState();
     updateSoundButtonState();
+    updateElapsedLabel(state !== STATE_IDLE);
   }
 
-  function notifyDone(startTime, reason) {
+  function notifyDone(duration, reason, useCooldown) {
     const now = Date.now();
 
-    if (now - lastNotify < NOTIFY_COOLDOWN_MS) {
+    if (useCooldown && now - lastNotify < NOTIFY_COOLDOWN_MS) {
       log(`notification skipped by cooldown (${reason})`);
       return;
     }
 
     lastNotify = now;
 
-    const durationText = startTime
-      ? `Generation time: ${formatDuration(now - startTime)}`
+    const durationText = duration
+      ? `Generation time: ${duration}`
       : "Generation time: Unknown";
 
     try {
@@ -417,6 +368,7 @@
     }
 
     cleanupIgnoredQueueEventIds();
+    trackedGenerationQueue = false;
     seenQueueRunning = false;
     seenProgressActive = false;
     seenDomRunning = false;
@@ -537,7 +489,12 @@
   function finishRun(reason, options = {}) {
     if (state === STATE_IDLE) return;
 
-    const startTime = generationStartTime;
+    const isTracked = trackedGenerationQueue;
+    if (isTracked) lastTrackedGenerationFinishedAt = Date.now();
+    const duration = options.duration ?? (generationStartTime
+      ? `~${formatDuration(Date.now() - generationStartTime)}`
+      : null);
+    const shouldNotify = state !== STATE_STOPPING && options.notify !== false;
     log(`generation finished via ${reason} (run ${runId})`);
 
     runId += 1;
@@ -550,8 +507,8 @@
     resetUiGuardsForNewRun();
     updateElapsedLabel(false);
 
-    if (options.notify !== false) {
-      notifyDone(startTime, reason);
+    if (shouldNotify) {
+      notifyDone(duration, reason, !isTracked);
     }
   }
 
@@ -561,7 +518,7 @@
 
   function getActionButton(target) {
     const b = target?.closest?.("button, input[type='button'], input[type='submit']");
-    if (!b || b.closest("#generation-notifier-panel")) return null;
+    if (!b || b.closest(NOTIFIER_TAB)) return null;
     return b;
   }
 
@@ -649,7 +606,7 @@
   }
 
   function isImagePreviewTarget(target) {
-    if (!target?.closest || target.closest("#generation-notifier-panel")) return false;
+    if (!target?.closest || target.closest(NOTIFIER_TAB)) return false;
 
     let el = target.closest("img, canvas");
 
@@ -663,7 +620,7 @@
         '[data-testid*="image"]'
       ].join(","));
 
-      if (container && !container.closest("#generation-notifier-panel")) {
+      if (container && !container.closest(NOTIFIER_TAB)) {
         el = container.querySelector("img, canvas") || container;
       }
     }
@@ -769,7 +726,7 @@
 
     for (const b of buttons) {
       if (!isVisible(b) || b.disabled) continue;
-      if (b.closest("#generation-notifier-panel")) continue;
+      if (b.closest(NOTIFIER_TAB)) continue;
 
       const text = getButtonActionText(b);
 
@@ -791,7 +748,7 @@
 
     return buttons.some((b) => {
       if (!isVisible(b) || b.disabled) return false;
-      if (b.closest("#generation-notifier-panel")) return false;
+      if (b.closest(NOTIFIER_TAB)) return false;
 
       const text = [
         b.textContent || "",
@@ -821,7 +778,7 @@
     if (state !== STATE_IDLE) {
       if (isImagePreviewTarget(event.target)) {
         markImagePreviewInteraction();
-      } else if (!event.target?.closest?.("#generation-notifier-panel")) {
+      } else if (!event.target?.closest?.(NOTIFIER_TAB)) {
         markUserInteraction("pointerdown");
       }
     }
@@ -843,7 +800,7 @@
     if (state !== STATE_IDLE) {
       if (isImagePreviewTarget(event.target)) {
         markImagePreviewInteraction();
-      } else if (!event.target?.closest?.("#generation-notifier-panel")) {
+      } else if (!event.target?.closest?.(NOTIFIER_TAB)) {
         markUserInteraction("click");
       }
     }
@@ -877,6 +834,31 @@
     return /\/run\/predict(?:\?|$)|\/api\/predict(?:\?|$)/.test(url);
   }
 
+  function isForgeGenerationRequest(body) {
+    const config = window.gradio_config;
+    if (typeof body !== "string" || !config?.components || !config?.dependencies) return null;
+
+    try {
+      const { fn_index: fnIndex } = JSON.parse(body);
+      const dependency = config.dependencies.find((entry, index) => (entry.id ?? index) === fnIndex);
+      if (!dependency) return null;
+
+      const hasGalleryOutput = dependency.outputs?.some((id) => {
+        const elemId = config.components.find((item) => item.id === id)?.props?.elem_id;
+        return /^(txt2img|img2img)_gallery$/.test(elemId);
+      });
+      if (!hasGalleryOutput) return false;
+
+      return dependency.targets?.some(([componentId, event]) => {
+        const elemId = config.components.find((item) => item.id === componentId)?.props?.elem_id;
+        return ((event === "click" && /^(txt2img|img2img)_generate$/.test(elemId)) ||
+          (event === "submit" && /^(txt2img|img2img)_prompt$/.test(elemId)));
+      }) ?? false;
+    } catch {
+      return null;
+    }
+  }
+
   function captureQueueEventId(eventId) {
     if (!eventId) return;
 
@@ -890,7 +872,7 @@
 
     if (typeof value === "string") {
       return /^data:image\//i.test(value) ||
-        /(?:^|[\/])[^\/?#]+\.(?:png|jpe?g|webp|gif|bmp)(?:[?#].*)?$/i.test(value) ||
+        /(?:^|[\\/])[^\\/?#]+\.(?:png|jpe?g|webp|gif|bmp)(?:[?#].*)?$/i.test(value) ||
         /(?:^|[?&])file=[^&]+\.(?:png|jpe?g|webp|gif|bmp)(?:&|$)/i.test(value);
     }
 
@@ -917,6 +899,32 @@
 
   function queuePayloadHasImageOutput(payload) {
     return valueLooksLikeImageOutput(payload?.output?.data ?? payload?.output);
+  }
+
+  function getForgeGenerationDuration(payload) {
+    const data = payload?.output?.data;
+    const html = Array.isArray(data) ? data.at(-1) : null;
+    if (typeof html !== "string" || !html.includes("performance")) return null;
+
+    const output = new DOMParser().parseFromString(html, "text/html");
+    const duration = output.querySelector(".performance .time .measurement")?.textContent.trim();
+    return /^(?:\d+ min\. )?\d+(?:\.\d+)? sec\.$/.test(duration) ? duration : null;
+  }
+
+  function handleTrackedGenerationQueue(payload, eventId, msg) {
+    if (!activeQueueEventIds.has(eventId)) return;
+
+    if (msg === "process_starts" && state === STATE_PENDING) {
+      markRunning("generation queue started");
+    }
+
+    if (msg === "process_completed") {
+      const success = payload.success !== false && queuePayloadHasImageOutput(payload);
+      finishRun(`generation queue ${eventId}`, {
+        notify: success,
+        duration: getForgeGenerationDuration(payload),
+      });
+    }
   }
 
   function deferCompletion(reason, trustedQueue) {
@@ -980,6 +988,7 @@
       if (state !== STATE_RUNNING && state !== STATE_STOPPING) return;
 
       const apiGenerating = await getProgressApiGeneratingState();
+      if (runId !== token) return;
 
       if (apiGenerating === true) {
         seenProgressActive = true;
@@ -1035,6 +1044,11 @@
       return;
     }
 
+    if (trackedGenerationQueue) {
+      handleTrackedGenerationQueue(payload, eventId, msg);
+      return;
+    }
+
     if (msg === "process_completed" && Date.now() < discardCompletionsUntil) {
       const knownEarlyEvent = Boolean(eventId && activeQueueEventIds.has(eventId));
       const hasRunningEvidence = hadRunningEvidence || seenQueueRunning || seenProgressActive || seenDomRunning;
@@ -1064,6 +1078,14 @@
     if (msg === "process_completed") {
       const knownEvent = Boolean(eventId && activeQueueEventIds.has(eventId));
       const imageOutput = queuePayloadHasImageOutput(payload);
+      if (payload.success === false || !imageOutput) {
+        if (knownEvent && state === STATE_RUNNING && payload.success === false) {
+          finishRun(`failed queue ${eventId}`, { notify: false });
+        } else if (knownEvent && state === STATE_PENDING) {
+          activeQueueEventIds.delete(eventId);
+        }
+        return;
+      }
 
       // A captured queue event can still belong to Forge Neo's startup work.
       // Only an image-bearing completion may promote a still-pending click by itself.
@@ -1199,7 +1221,9 @@
   async function updateProgressApi() {
     if (state === STATE_IDLE) return;
 
+    const token = runId;
     const apiGenerating = await getProgressApiGeneratingState();
+    if (runId !== token) return;
 
     if (apiGenerating === true) {
       seenProgressActive = true;
@@ -1217,6 +1241,7 @@
     }
 
     if (apiGenerating === false) {
+      if (trackedGenerationQueue) return;
       if (state === STATE_STOPPING) {
         if (Date.now() - stopRequestedAt >= INTERRUPT_SETTLE_GRACE_MS) {
           finishRun("interrupt/stop progress API inactive");
@@ -1255,6 +1280,8 @@
     }
 
     const readyForNewGeneration = looksReadyForGenerationFromDom();
+
+    if (trackedGenerationQueue && state !== STATE_STOPPING) return;
 
     if (readyForNewGeneration && state === STATE_STOPPING && stopRequestedAt > 0) {
       const stopAge = now - stopRequestedAt;
@@ -1335,6 +1362,7 @@
 
   function updatePendingTimeout() {
     if (state !== STATE_PENDING || !pendingStartedAt) return;
+    if (trackedGenerationQueue) return;
 
     if (Date.now() - pendingStartedAt > PENDING_CAPTURE_TIMEOUT_MS) {
       resetToIdle("generation capture timeout");
@@ -1353,13 +1381,25 @@
         const queueJoin = isQueueJoinUrl(url);
         const queueData = isQueueDataUrl(url);
         const predict = isPredictUrl(url);
-        const shouldCapture = isArmedForGenerationCapture();
+        const generationRequest = queueJoin ? isForgeGenerationRequest(init?.body) : null;
+        if (generationRequest === true && (state === STATE_IDLE || state === STATE_STOPPING)) {
+          startNewRun("Forge generation request");
+        }
+        const captureRun = runId;
+        const shouldCapture = generationRequest !== false && isArmedForGenerationCapture();
+        if (generationRequest === true && shouldCapture) {
+          activeQueueEventIds.clear();
+          trackedGenerationQueue = true;
+        }
 
         let response;
 
         try {
           response = await nativeFetch(input, init);
         } catch (e) {
+          if (generationRequest === true && shouldCapture && runId === captureRun) {
+            finishRun("generation request failed", { notify: false });
+          }
           if (shouldCapture && (queueJoin || predict)) {
             console.warn(`[${EXT_NAME}] captured generation request failed`, e);
           }
@@ -1370,14 +1410,20 @@
           readQueueDataStream(response.clone());
         }
 
-        if (queueJoin && shouldCapture) {
-          // Correlate the event_id, but do not treat queue/join itself as proof
-          // that image generation has started. Startup initialization also uses it.
-          response.clone().json().then((data) => {
-            captureQueueEventId(data?.event_id || data?.eventId);
-          }).catch((e) => {
+        if (queueJoin && shouldCapture && runId === captureRun) {
+          try {
+            const data = await response.clone().json();
+            if (runId === captureRun) {
+              const eventId = data?.event_id || data?.eventId;
+              if (eventId) captureQueueEventId(eventId);
+              else if (generationRequest === true) finishRun("generation request rejected", { notify: false });
+            }
+          } catch (e) {
+            if (generationRequest === true && runId === captureRun) {
+              finishRun("generation response unreadable", { notify: false });
+            }
             console.warn(`[${EXT_NAME}] failed to parse queue/join response`, e);
-          });
+          }
         }
 
         if (predict && shouldCapture) {
@@ -1457,10 +1503,15 @@
       /generation notifier/i.test(t);
   }
 
+  function isForgeGalleryNotification(title, options) {
+    return title === "Stable Diffusion" && /^Generated \d+ images?$/.test(options?.body) && Boolean(options?.image);
+  }
+
   function handleExternalBrowserNotification(title, options) {
     if (ownNotificationDepth > 0) return;
     if (isOwnNotifierNotification(title)) return;
     if (state === STATE_IDLE) return;
+    if (!isForgeGalleryNotification(title, options)) return;
 
     const now = Date.now();
     if (now - lastExternalNotificationSignal < 800) return;
@@ -1490,6 +1541,12 @@
       const WrappedNotification = new Proxy(NativeNotification, {
         construct(target, args) {
           const [title, options] = args;
+          // Neo's gallery observer can send a second notification for the same
+          // result, or for a partial image left by Interrupt.
+          if (isForgeGalleryNotification(title, options) &&
+              (trackedGenerationQueue || Date.now() - lastTrackedGenerationFinishedAt < 5000)) {
+            return { close() {} };
+          }
           const instance = Reflect.construct(target, args, target);
 
           try {
@@ -1522,9 +1579,7 @@
     if (startupSyncCount >= STARTUP_SYNC_LOOPS) return false;
 
     startupSyncCount += 1;
-    updateElapsedLabel(false);
-    updateButtonState();
-    updateSoundButtonState();
+    refreshTab();
     return true;
   }
 
@@ -1540,9 +1595,7 @@
       flushPendingCompletionIfSafe();
       updatePendingTimeout();
 
-      updateElapsedLabel(state !== STATE_IDLE);
-      updateButtonState();
-      updateSoundButtonState();
+      refreshTab();
     } catch (e) {
       console.warn(`[${EXT_NAME}] loop failed`, e);
     } finally {
@@ -1553,7 +1606,8 @@
   function init() {
     installNetworkHooks();
     installNotificationBridge();
-    createFloatingButton();
+    refreshTab();
+    if (typeof onUiTabChange === "function") onUiTabChange(refreshTab);
     setInterval(loop, CHECK_INTERVAL_MS);
     log("loaded");
   }
